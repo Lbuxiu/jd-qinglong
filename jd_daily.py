@@ -14,7 +14,7 @@
 == 部署步骤（飞牛 NAS 上的青龙面板）==
 1. 青龙面板 → 环境变量 → 新建：
       名称：JD_COOKIE
-      值  ：你的京东 Cookie（浏览器 F12 复制，需含 pt_key=...; pt_pin=...）
+      值  ：你的京东 Cookie（需含 thor=...; pin=...；2026-12 起京东网页登录已不再发 pt_key/pt_pin）
       多个账号用  &  或换行 分隔
 2. 依赖管理 → 新建依赖 → 语言选 python → 输入 requests → 安装
 3. 脚本管理 → 上传本文件到 /ql/data/scripts/jd_daily.py （或走订阅拉取）
@@ -141,9 +141,13 @@ def get_cookies():
 
 
 def get_pin(cookie):
+    # thor 体系：优先取 pin，兼容老 pt_pin（2026-12 起网页登录不再发 pt_key/pt_pin）
+    from urllib.parse import unquote
+    m = re.search(r"(?:^|;\s*)pin=([^;]+)", cookie)
+    if m:
+        return unquote(m.group(1))
     m = re.search(r"pt_pin=([^;]+)", cookie)
     if m:
-        from urllib.parse import unquote
         return unquote(m.group(1))
     return "未知账号"
 
@@ -339,11 +343,31 @@ def task_bean_tasks(session, cookie):
 # ---------- 主流程 ----------
 def main():
     cookies = get_cookies()
-    pins = [get_pin(c) for c in cookies]
-    print(f"== 京东脚本启动：检测到 {len(cookies)} 个账号 -> {', '.join(pins)} ==")
     if not cookies:
         notify("京东脚本", "未检测到 JD_COOKIE 环境变量（进程/配置文件/数据库均未找到），请在青龙面板中配置。")
-        return
+        print("== 错误：未检测到 JD_COOKIE 环境变量，退出 ==")
+        sys.exit(1)
+
+    # thor 体系校验：每条 Cookie 须含 thor 或 pin/pt_pin，否则跳过；
+    # 全部无效则明确报错退出，不要静默跑空（2026-12 起网页登录不再发 pt_key/pt_pin）
+    valid_cookies = []
+    for c in cookies:
+        if (re.search(r"(?:^|;\s*)thor=", c)
+                or re.search(r"(?:^|;\s*)pin=", c)
+                or re.search(r"pt_pin=", c)):
+            valid_cookies.append(c)
+        else:
+            print("【警告】一条 JD_COOKIE 既无 thor 也无 pin/pt_pin，已跳过；"
+                  "请用含 thor 的完整 Cookie")
+    cookies = valid_cookies
+    if not cookies:
+        notify("京东脚本", "JD_COOKIE 无效：未检测到 thor 或 pin/pt_pin 登录凭证，"
+               "请重新获取含 thor 的完整 Cookie 后再运行。")
+        print("== 错误：JD_COOKIE 中未检测到 thor 或 pin/pt_pin，退出 ==")
+        sys.exit(1)
+
+    pins = [get_pin(c) for c in cookies]
+    print(f"== 京东脚本启动：检测到 {len(cookies)} 个账号 -> {', '.join(pins)} ==")
 
     # 防风控：随机延迟后再开始（JD_DELAY_MAX 为最大分钟数，默认 30，设 0 关闭）
     try:
